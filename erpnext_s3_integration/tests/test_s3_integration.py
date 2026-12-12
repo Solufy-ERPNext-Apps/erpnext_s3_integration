@@ -1,3 +1,4 @@
+import io
 import os
 import tempfile
 from types import SimpleNamespace
@@ -101,6 +102,8 @@ class TestS3Integration(IntegrationTestCase):
 		self.addCleanup(file_doc.delete_file_from_filesystem)
 
 		self.s3_client.upload_fileobj.assert_not_called()
+		self.assertTrue(os.path.exists(file_doc.get_full_path()))
+
 	def test_save_file_manager_stores_file_on_s3_only(self):
 		import io
 
@@ -148,6 +151,44 @@ class TestS3Integration(IntegrationTestCase):
 		self.s3_client.upload_fileobj.assert_not_called()
 		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
 		self.assertTrue(os.path.exists(file_doc.get_full_path()))
+
+	def save_bank_statement_file(self, content):
+		from frappe.utils.file_manager import save_file
+
+		self.s3_client.download_as_stream.side_effect = lambda key: io.BytesIO(content)
+		file_doc = save_file(
+			"converted_mt940.csv",
+			content,
+			"Bank Statement Import",
+			frappe.generate_hash(),
+			is_private=1,
+			df="import_file",
+		)
+		self.addCleanup(file_doc.delete_file_from_filesystem)
+		return file_doc
+
+	def test_save_file_manager_moves_kept_doctype_file_to_disk(self):
+		content = f"statement-{frappe.generate_hash()}".encode()
+
+		file_doc = self.save_bank_statement_file(content)
+
+		_stream, key, _content_type = self.s3_client.upload_fileobj.call_args.args
+		self.s3_client.delete_object.assert_called_once_with(key)
+		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
+		with open(file_doc.get_full_path(), "rb") as local_file:
+			self.assertEqual(local_file.read(), content)
+
+	def test_save_file_manager_keeps_shared_s3_object_when_moving_to_disk(self):
+		from frappe.utils.file_manager import save_file
+
+		content = f"shared-{frappe.generate_hash()}".encode()
+		shared = save_file("shared.csv", content, None, None, is_private=1)
+
+		file_doc = self.save_bank_statement_file(content)
+
+		self.s3_client.delete_object.assert_not_called()
+		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
+		self.assertEqual(frappe.db.get_value("File", shared.name, "file_url"), shared.file_url)
 
 	def test_delete_keeps_shared_object_and_waits_for_commit(self):
 		file_url = f"/s3/test-prefix/{frappe.generate_hash()}.txt"

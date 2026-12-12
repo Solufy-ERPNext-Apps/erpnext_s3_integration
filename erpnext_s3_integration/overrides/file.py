@@ -2,6 +2,8 @@ import frappe
 from frappe.core.doctype.file.file import File
 from frappe.utils import cint
 
+from erpnext_s3_integration.file_hooks import S3_URL_PREFIX, is_kept_on_disk
+
 
 class CustomFile(File):
 	def before_insert(self):
@@ -15,6 +17,7 @@ class CustomFile(File):
 			and not self.flags.copy_from_existing_file
 		)
 		if preuploaded_s3:
+			self.move_to_disk_if_kept()
 			self.flags.copy_from_existing_file = True
 			try:
 				super().before_insert()
@@ -26,6 +29,21 @@ class CustomFile(File):
 			return
 
 		super().before_insert()
+
+	def move_to_disk_if_kept(self):
+		"""`file_manager.save_file()` gives `write_file` no DocType, so move kept files to disk here."""
+		if not is_kept_on_disk(self, frappe.get_single("S3 Integration Settings")):
+			return
+
+		from erpnext_s3_integration.s3_client import S3Client
+
+		s3_client = S3Client()
+		s3_url = self.file_url
+		s3_key = s3_url.removeprefix(S3_URL_PREFIX)
+		self._content = s3_client.download_as_stream(s3_key).read()
+		self.save_file_on_filesystem()
+		if not frappe.db.exists("File", {"file_url": s3_url}):
+			s3_client.delete_object(s3_key)
 
 	def get_content(self, encodings=None) -> bytes | str:
 		if self.file_url and self.file_url.startswith("/s3/"):

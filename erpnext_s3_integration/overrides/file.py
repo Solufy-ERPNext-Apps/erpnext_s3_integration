@@ -4,6 +4,29 @@ from frappe.utils import cint
 
 
 class CustomFile(File):
+	def before_insert(self):
+		# `file_manager.save_file()` uploads via `write_file` first and inserts File with `/s3/` + `content_hash`.
+		# Skip re-downloading and re-uploading the already-stored S3 object during insert.
+		preuploaded_s3 = bool(
+			self.file_url
+			and self.file_url.startswith("/s3/")
+			and not self.get("content")
+			and self.content_hash
+			and not self.flags.copy_from_existing_file
+		)
+		if preuploaded_s3:
+			self.flags.copy_from_existing_file = True
+			try:
+				super().before_insert()
+			finally:
+				self.flags.pop("copy_from_existing_file", None)
+			self.flags.new_file = True
+			frappe.db.after_rollback.add(self.on_rollback)
+			self.validate_duplicate_entry()
+			return
+
+		super().before_insert()
+
 	def get_content(self, encodings=None) -> bytes | str:
 		if self.file_url and self.file_url.startswith("/s3/"):
 			if self.get("content"):

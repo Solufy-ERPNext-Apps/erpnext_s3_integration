@@ -73,6 +73,54 @@ class TestS3Integration(IntegrationTestCase):
 		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
 		self.assertTrue(os.path.exists(file_doc.get_full_path()))
 
+	def test_save_file_manager_stores_file_on_s3_only(self):
+		import io
+
+		from frappe.utils.file_manager import save_file
+		from pypdf import PdfWriter
+
+		buffer = io.BytesIO()
+		writer = PdfWriter()
+		writer.add_blank_page(width=72, height=72)
+		writer.add_metadata({"/Subject": frappe.generate_hash()})
+		writer.write(buffer)
+		content = buffer.getvalue()
+
+		file_doc = save_file("enrollment.pdf", content, None, None, is_private=1)
+
+		self.s3_client.upload_fileobj.assert_called_once()
+		self.s3_client.download_as_stream.assert_not_called()
+		_stream, key, content_type = self.s3_client.upload_fileobj.call_args.args
+		self.assertTrue(key.startswith("test-prefix/private/"))
+		self.assertTrue(key.endswith(".pdf"))
+		self.assertEqual(content_type, "application/pdf")
+		self.assertFalse(self.s3_client.upload_fileobj.call_args.kwargs["is_public"])
+		self.assertEqual(file_doc.file_url, f"/s3/{key}")
+		self.assertFalse(os.path.exists(frappe.get_site_path("private", "files", file_doc.file_name)))
+
+	def test_save_file_manager_reuses_existing_s3_file_without_reupload(self):
+		from frappe.utils.file_manager import save_file
+
+		content = f"shared-{frappe.generate_hash()}".encode()
+		first = save_file("first.txt", content, None, None, is_private=1)
+		second = save_file("second.txt", content, "User", "Administrator", is_private=1)
+
+		self.s3_client.upload_fileobj.assert_called_once()
+		self.s3_client.download_as_stream.assert_not_called()
+		self.assertEqual(second.file_url, first.file_url)
+
+	def test_save_file_manager_writes_to_disk_when_disabled(self):
+		from frappe.utils.file_manager import save_file
+
+		self.settings.enable_attachments_s3 = 0
+		content = f"local-{frappe.generate_hash()}".encode()
+		file_doc = save_file("local_test.txt", content, None, None, is_private=1)
+		self.addCleanup(file_doc.delete_file_from_filesystem)
+
+		self.s3_client.upload_fileobj.assert_not_called()
+		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
+		self.assertTrue(os.path.exists(file_doc.get_full_path()))
+
 	def test_delete_keeps_shared_object_and_waits_for_commit(self):
 		file_url = f"/s3/test-prefix/{frappe.generate_hash()}.txt"
 		first = self.insert_s3_file_record(file_url, content_hash=frappe.generate_hash())

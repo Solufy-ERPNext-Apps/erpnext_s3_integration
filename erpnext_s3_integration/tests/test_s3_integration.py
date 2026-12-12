@@ -73,6 +73,36 @@ class TestS3Integration(IntegrationTestCase):
 		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
 		self.assertTrue(os.path.exists(file_doc.get_full_path()))
 
+	def test_repost_data_file_stays_on_disk_and_can_be_overwritten(self):
+		file_doc = self.insert_file(
+			content=b"first",
+			is_private=1,
+			attached_to_doctype="Repost Item Valuation",
+			attached_to_name=frappe.generate_hash(),
+			attached_to_field="reposting_data_file",
+		)
+		self.addCleanup(file_doc.delete_file_from_filesystem)
+
+		with open(file_doc.get_full_path(), "wb") as checkpoint:
+			checkpoint.write(b"second")
+
+		self.s3_client.upload_fileobj.assert_not_called()
+		self.assertTrue(file_doc.file_url.startswith("/private/files/"))
+		self.assertEqual(frappe.get_doc("File", file_doc.name).get_content(), "second")
+
+	def test_upload_keeps_configured_doctype_on_disk(self):
+		self.settings.local_storage_doctypes = [frappe._dict(document_type="Prepared Report")]
+		file_doc = self.insert_file(
+			content=frappe.generate_hash(),
+			is_private=1,
+			attached_to_doctype="Prepared Report",
+			attached_to_name=frappe.generate_hash(),
+		)
+		self.addCleanup(file_doc.delete_file_from_filesystem)
+
+		self.s3_client.upload_fileobj.assert_not_called()
+		self.assertTrue(os.path.exists(file_doc.get_full_path()))
+
 	def test_delete_keeps_shared_object_and_waits_for_commit(self):
 		file_url = f"/s3/test-prefix/{frappe.generate_hash()}.txt"
 		first = self.insert_s3_file_record(file_url, content_hash=frappe.generate_hash())
@@ -169,6 +199,23 @@ class TestS3Integration(IntegrationTestCase):
 		self.assertEqual(frappe.db.get_value("File", local_file.name, "file_url"), s3_url)
 		self.assertEqual(frappe.db.get_value("File", copy.name, "file_url"), s3_url)
 		self.assertEqual(frappe.db.get_value("User", "Administrator", "user_image"), s3_url)
+
+	def test_migration_skips_urls_used_by_kept_doctypes(self):
+		self.settings.enable_attachments_s3 = 0
+		kept_file = self.insert_file(
+			content=frappe.generate_hash(),
+			attached_to_doctype="Repost Item Valuation",
+			attached_to_name=frappe.generate_hash(),
+		)
+		self.addCleanup(kept_file.delete_file_from_filesystem)
+		self.insert_s3_file_record(kept_file.file_url, content_hash=kept_file.content_hash)
+		other_file = self.insert_file(content=frappe.generate_hash())
+		self.addCleanup(other_file.delete_file_from_filesystem)
+
+		file_urls = migration.get_local_file_urls(self.settings)
+
+		self.assertNotIn(kept_file.file_url, file_urls)
+		self.assertIn(other_file.file_url, file_urls)
 
 
 class TestS3Client(IntegrationTestCase):

@@ -6,6 +6,24 @@ from unidecode import unidecode
 
 S3_URL_PREFIX = "/s3/"
 
+# Frappe and ERPNext open files of these DocTypes by local path.
+LOCAL_STORAGE_DOCTYPES = (
+	"Repost Item Valuation",
+	"Bank Statement Import",
+	"Chart of Accounts Importer",
+	"Import Supplier Invoice",
+	"Transaction Deletion Record",
+)
+
+
+def get_local_storage_doctypes(settings):
+	configured = [row.document_type for row in settings.get("local_storage_doctypes") or []]
+	return {*LOCAL_STORAGE_DOCTYPES, *configured}
+
+
+def is_kept_on_disk(file_doc, settings):
+	return file_doc.get("attached_to_doctype") in get_local_storage_doctypes(settings)
+
 
 def generate_s3_key(file_doc, settings):
 	"""Reuse the key of an S3 file, mirror a local file's path, or build a new unguessable key."""
@@ -32,7 +50,7 @@ def get_content_type(file_doc):
 def write_file(file_doc):
 	"""`write_file` hook: store new file content on S3 instead of the local disk."""
 	settings = frappe.get_single("S3 Integration Settings")
-	if not settings.enable_attachments_s3:
+	if not settings.enable_attachments_s3 or is_kept_on_disk(file_doc, settings):
 		return file_doc.save_file_on_filesystem()
 
 	from erpnext_s3_integration.s3_client import S3Client

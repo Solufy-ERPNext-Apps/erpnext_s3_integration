@@ -4,7 +4,12 @@ import frappe
 from frappe import _
 
 from erpnext_s3_integration.backup_hooks import log_s3_sync
-from erpnext_s3_integration.file_hooks import S3_URL_PREFIX, generate_s3_key, get_content_type
+from erpnext_s3_integration.file_hooks import (
+	S3_URL_PREFIX,
+	generate_s3_key,
+	get_content_type,
+	get_local_storage_doctypes,
+)
 
 ATTACH_FIELDTYPES = ("Attach", "Attach Image")
 
@@ -21,15 +26,17 @@ def start_migration():
 	return _("Migration started in background. The summary will be added to S3 Sync Log.")
 
 
-def get_local_file_urls():
-	return frappe.get_all(
+def get_local_file_urls(settings):
+	"""Local file URLs to migrate, leaving out any URL a kept-on-disk DocType uses."""
+	files = frappe.get_all(
 		"File",
 		filters={"is_folder": 0},
 		or_filters=[["file_url", "like", "/files/%"], ["file_url", "like", "/private/files/%"]],
-		pluck="file_url",
-		distinct=True,
-		order_by="file_url",
+		fields=["file_url", "attached_to_doctype"],
 	)
+	local_storage_doctypes = get_local_storage_doctypes(settings)
+	kept_urls = {file.file_url for file in files if file.attached_to_doctype in local_storage_doctypes}
+	return sorted({file.file_url for file in files} - kept_urls)
 
 
 def run_migration():
@@ -38,7 +45,7 @@ def run_migration():
 
 	settings = frappe.get_single("S3 Integration Settings")
 	s3_client = S3Client()
-	file_urls = get_local_file_urls()
+	file_urls = get_local_file_urls(settings)
 	failed_urls = []
 
 	for index, file_url in enumerate(file_urls, start=1):
